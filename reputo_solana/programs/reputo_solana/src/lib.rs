@@ -1,164 +1,160 @@
 use anchor_lang::prelude::*;
-use arcium_anchor::prelude::*;
 
-const COMP_DEF_OFFSET_ADD_TOGETHER: u32 = comp_def_offset("add_together");
+declare_id!("Reputo1111111111111111111111111111111111111");
 
-declare_id!("3t5NZJd8NaZyGEBj7nNGbGf5kKSUYoazUvt4zDXdv8hM");
-
-#[arcium_program]
-pub mod reputo_solana {
+#[program]
+pub mod reputo {
     use super::*;
 
-    pub fn init_add_together_comp_def(ctx: Context<InitAddTogetherCompDef>) -> Result<()> {
-        init_comp_def(ctx.accounts, true, 0, None, None)?;
-        Ok(())
-    }
-
-    pub fn add_together(
-        ctx: Context<AddTogether>,
-        computation_offset: u64,
-        ciphertext_0: [u8; 32],
-        ciphertext_1: [u8; 32],
-        pub_key: [u8; 32],
-        nonce: u128,
+    pub fn initialize_config(
+        ctx: Context<InitializeConfig>,
+        arcium_program: Pubkey,
     ) -> Result<()> {
-        ctx.accounts.sign_pda_account.bump = ctx.bumps.sign_pda_account;
-        let args = vec![
-            Argument::ArcisPubkey(pub_key),
-            Argument::PlaintextU128(nonce),
-            Argument::EncryptedU8(ciphertext_0),
-            Argument::EncryptedU8(ciphertext_1),
-        ];
-
-        queue_computation(
-            ctx.accounts,
-            computation_offset,
-            args,
-            None,
-            vec![AddTogetherCallback::callback_ix(&[])],
-        )?;
-
+        let config = &mut ctx.accounts.config;
+        config.authority = *ctx.accounts.authority.key;
+        config.arcium_program = arcium_program;
         Ok(())
     }
 
-    #[arcium_callback(encrypted_ix = "add_together")]
-    pub fn add_together_callback(
-        ctx: Context<AddTogetherCallback>,
-        output: ComputationOutputs<AddTogetherOutput>,
+    pub fn register_user(ctx: Context<RegisterUser>) -> Result<()> {
+        let user = &mut ctx.accounts.user_account;
+        user.owner = *ctx.accounts.user.key;
+        user.is_verified = false;
+        user.credit_score = 0;
+        user.loan_count = 0;
+        Ok(())
+    }
+
+    pub fn request_loan(
+        ctx: Context<RequestLoan>,
+        principal: u64,
+        interest_bps: u16,
+        collateral: u64,
     ) -> Result<()> {
-        let o = match output {
-            ComputationOutputs::Success(AddTogetherOutput { field_0 }) => field_0,
-            _ => return Err(ErrorCode::AbortedComputation.into()),
-        };
+        let user = &mut ctx.accounts.user_account;
+        require!(user.is_verified, CustomError::UserNotVerified);
 
-        emit!(SumEvent {
-            sum: o.ciphertexts[0],
-            nonce: o.nonce.to_le_bytes(),
-        });
+        let loan = &mut ctx.accounts.loan_account;
+        loan.borrower = *ctx.accounts.user.key;
+        loan.principal = principal;
+        loan.interest_bps = interest_bps;
+        loan.outstanding = principal;
+        loan.collateral = collateral;
+        loan.auto_repay_enabled = false;
+        loan.repay_accumulator = 0;
+
+        user.loan_count += 1;
+
+        Ok(())
+    }
+
+    pub fn compute_score(ctx: Context<ComputeScore>) -> Result<()> {
+        let user = &mut ctx.accounts.user_account;
+        user.credit_score = 75; // Placeholder until Arcium logic
+        Ok(())
+    }
+
+    pub fn repay_loan(ctx: Context<RepayLoan>, amount: u64) -> Result<()> {
+        let loan = &mut ctx.accounts.loan_account;
+        loan.outstanding = loan.outstanding.saturating_sub(amount);
+        loan.repay_accumulator = loan.repay_accumulator.saturating_add(amount);
         Ok(())
     }
 }
 
-#[queue_computation_accounts("add_together", payer)]
 #[derive(Accounts)]
-#[instruction(computation_offset: u64)]
-pub struct AddTogether<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    #[account(
-        init_if_needed,
-        space = 9,
-        payer = payer,
-        seeds = [&SIGN_PDA_SEED],
-        bump,
-        address = derive_sign_pda!(),
-    )]
-    pub sign_pda_account: Account<'info, SignerAccount>,
-    #[account(
-        address = derive_mxe_pda!()
-    )]
-    pub mxe_account: Account<'info, MXEAccount>,
-    #[account(
-        mut,
-        address = derive_mempool_pda!()
-    )]
-    /// CHECK: mempool_account, checked by the arcium program.
-    pub mempool_account: UncheckedAccount<'info>,
-    #[account(
-        mut,
-        address = derive_execpool_pda!()
-    )]
-    /// CHECK: executing_pool, checked by the arcium program.
-    pub executing_pool: UncheckedAccount<'info>,
-    #[account(
-        mut,
-        address = derive_comp_pda!(computation_offset)
-    )]
-    /// CHECK: computation_account, checked by the arcium program.
-    pub computation_account: UncheckedAccount<'info>,
-    #[account(
-        address = derive_comp_def_pda!(COMP_DEF_OFFSET_ADD_TOGETHER)
-    )]
-    pub comp_def_account: Account<'info, ComputationDefinitionAccount>,
-    #[account(
-        mut,
-        address = derive_cluster_pda!(mxe_account)
-    )]
-    pub cluster_account: Account<'info, Cluster>,
-    #[account(
-        mut,
-        address = ARCIUM_FEE_POOL_ACCOUNT_ADDRESS,
-    )]
-    pub pool_account: Account<'info, FeePool>,
-    #[account(
-        address = ARCIUM_CLOCK_ACCOUNT_ADDRESS
-    )]
-    pub clock_account: Account<'info, ClockAccount>,
-    pub system_program: Program<'info, System>,
-    pub arcium_program: Program<'info, Arcium>,
-}
+pub struct InitializeConfig<'info> {
+    #[account(init, payer = authority, space = 8 + Config::SIZE)]
+    pub config: Account<'info, Config>,
 
-#[callback_accounts("add_together")]
-#[derive(Accounts)]
-pub struct AddTogetherCallback<'info> {
-    pub arcium_program: Program<'info, Arcium>,
-    #[account(
-        address = derive_comp_def_pda!(COMP_DEF_OFFSET_ADD_TOGETHER)
-    )]
-    pub comp_def_account: Account<'info, ComputationDefinitionAccount>,
-    #[account(address = ::anchor_lang::solana_program::sysvar::instructions::ID)]
-    /// CHECK: instructions_sysvar, checked by the account constraint
-    pub instructions_sysvar: AccountInfo<'info>,
-}
+    #[account(mut)]
+    pub authority: Signer<'info>,
 
-#[init_computation_definition_accounts("add_together", payer)]
-#[derive(Accounts)]
-pub struct InitAddTogetherCompDef<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    #[account(
-        mut,
-        address = derive_mxe_pda!()
-    )]
-    pub mxe_account: Box<Account<'info, MXEAccount>>,
-    #[account(mut)]
-    /// CHECK: comp_def_account, checked by arcium program.
-    /// Can't check it here as it's not initialized yet.
-    pub comp_def_account: UncheckedAccount<'info>,
-    pub arcium_program: Program<'info, Arcium>,
     pub system_program: Program<'info, System>,
 }
 
-#[event]
-pub struct SumEvent {
-    pub sum: [u8; 32],
-    pub nonce: [u8; 16],
+#[derive(Accounts)]
+pub struct RegisterUser<'info> {
+    #[account(init, seeds = [b"user", user.key().as_ref()], bump, payer = user, space = 8 + UserAccount::SIZE)]
+    pub user_account: Account<'info, UserAccount>,
+
+    #[account(mut)]
+    pub user: Signer<'info>,
+
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct RequestLoan<'info> {
+    #[account(mut, seeds = [b"user", user.key().as_ref()], bump)]
+    pub user_account: Account<'info, UserAccount>,
+
+    #[account(init, seeds = [b"loan", user.key().as_ref(), &[user_account.loan_count]], bump, payer = user, space = 8 + LoanAccount::SIZE)]
+    pub loan_account: Account<'info, LoanAccount>,
+
+    #[account(mut)]
+    pub user: Signer<'info>,
+
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ComputeScore<'info> {
+    #[account(mut, seeds = [b"user", user.key().as_ref()], bump)]
+    pub user_account: Account<'info, UserAccount>,
+
+    #[account(mut)]
+    pub user: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct RepayLoan<'info> {
+    #[account(mut, seeds = [b"loan", user.key().as_ref(), &[loan_account.repay_accumulator as u8]], bump)]
+    pub loan_account: Account<'info, LoanAccount>,
+
+    #[account(mut)]
+    pub user: Signer<'info>,
+}
+
+#[account]
+pub struct Config {
+    pub authority: Pubkey,
+    pub arcium_program: Pubkey,
+}
+
+impl Config {
+    pub const SIZE: usize = 32 + 32;
+}
+
+#[account]
+pub struct UserAccount {
+    pub owner: Pubkey,
+    pub is_verified: bool,
+    pub credit_score: u16,
+    pub loan_count: u8,
+}
+
+impl UserAccount {
+    pub const SIZE: usize = 32 + 1 + 2 + 1;
+}
+
+#[account]
+pub struct LoanAccount {
+    pub borrower: Pubkey,
+    pub principal: u64,
+    pub interest_bps: u16,
+    pub outstanding: u64,
+    pub collateral: u64,
+    pub auto_repay_enabled: bool,
+    pub repay_accumulator: u64,
+}
+
+impl LoanAccount {
+    pub const SIZE: usize = 32 + 8 + 2 + 8 + 8 + 1 + 8;
 }
 
 #[error_code]
-pub enum ErrorCode {
-    #[msg("The computation was aborted")]
-    AbortedComputation,
-    #[msg("Cluster not set")]
-    ClusterNotSet,
+pub enum CustomError {
+    #[msg("User is not verified to take loans.")]
+    UserNotVerified,
 }
