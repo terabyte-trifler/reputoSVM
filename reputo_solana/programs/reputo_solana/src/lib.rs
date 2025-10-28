@@ -25,6 +25,13 @@ pub mod reputo {
         Ok(())
     }
 
+    pub fn mark_verified(ctx: Context<MarkVerified>) -> Result<()> {
+        let user = &mut ctx.accounts.user_account;
+        require!(user.owner == *ctx.accounts.user.key, CustomError::Unauthorized);
+        user.is_verified = true;
+        Ok(())
+    }
+
     pub fn request_loan(
         ctx: Context<RequestLoan>,
         principal: u64,
@@ -33,6 +40,7 @@ pub mod reputo {
     ) -> Result<()> {
         let user = &mut ctx.accounts.user_account;
         require!(user.is_verified, CustomError::UserNotVerified);
+        require!(user.owner == *ctx.accounts.user.key, CustomError::Unauthorized);
 
         let loan = &mut ctx.accounts.loan_account;
         loan.borrower = *ctx.accounts.user.key;
@@ -43,6 +51,9 @@ pub mod reputo {
         loan.auto_repay_enabled = false;
         loan.repay_accumulator = 0;
 
+        // TODO: delegate LoanAccount to MagicBlock TEE session after loan creation
+        // Inputs to pass: loan_account pubkey, user pubkey, loan metadata
+
         user.loan_count += 1;
 
         Ok(())
@@ -50,12 +61,18 @@ pub mod reputo {
 
     pub fn compute_score(ctx: Context<ComputeScore>) -> Result<()> {
         let user = &mut ctx.accounts.user_account;
+        require!(user.owner == *ctx.accounts.user.key, CustomError::Unauthorized);
+
+        // TODO: integrate Arcium MPC call here
+        // Future: use user wallet address + tx count + collateral amount as inputs
+
         user.credit_score = 75; // Placeholder until Arcium logic
         Ok(())
     }
 
     pub fn repay_loan(ctx: Context<RepayLoan>, amount: u64) -> Result<()> {
         let loan = &mut ctx.accounts.loan_account;
+        require!(loan.borrower == *ctx.accounts.user.key, CustomError::Unauthorized);
         loan.outstanding = loan.outstanding.saturating_sub(amount);
         loan.repay_accumulator = loan.repay_accumulator.saturating_add(amount);
         Ok(())
@@ -82,6 +99,15 @@ pub struct RegisterUser<'info> {
     pub user: Signer<'info>,
 
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct MarkVerified<'info> {
+    #[account(mut, seeds = [b"user", user.key().as_ref()], bump)]
+    pub user_account: Account<'info, UserAccount>,
+
+    #[account(mut)]
+    pub user: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -157,4 +183,6 @@ impl LoanAccount {
 pub enum CustomError {
     #[msg("User is not verified to take loans.")]
     UserNotVerified,
+    #[msg("User is not authorized to perform this action.")]
+    Unauthorized,
 }
