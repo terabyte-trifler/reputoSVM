@@ -1,18 +1,22 @@
-use arcis_imports::*;
+use arcis::prelude::*;
 
-#[encrypted]
-mod circuits {
-    use arcis_imports::*;
+/// A confidential computation for credit scoring using OCCR-like logic
+#[confidential]
+fn compute_occr_score(
+    wallet_age_months: mu64,
+    late_repayments: mu64,
+    high_ltv_flags: mu64,
+    tx_volume_score: mu64,
+) -> mu64 {
+    let base = mu64::from(100);
 
-    pub struct InputValues {
-        v1: u8,
-        v2: u8,
-    }
+    let penalty_late = late_repayments * mu64::from(5);
+    let penalty_ltv = high_ltv_flags * mu64::from(10);
+    let bonus_age = wallet_age_months / mu64::from(3);
 
-    #[instruction]
-    pub fn add_together(input_ctxt: Enc<Shared, InputValues>) -> Enc<Shared, u16> {
-        let input = input_ctxt.to_arcis();
-        let sum = input.v1 as u16 + input.v2 as u16;
-        input_ctxt.owner.from_arcis(sum)
-    }
+    let mut score = base - penalty_late - penalty_ltv + bonus_age + tx_volume_score;
+
+    score = score.min(mu64::from(100));
+    score = score.max(mu64::from(0));
+    score
 }

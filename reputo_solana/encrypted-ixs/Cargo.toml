@@ -4,4 +4,4 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-arcis-imports = "0.3.0"
+arcis = { git = "https://github.com/arcium-network/arcis", tag = "v0.3.0" }
